@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gimkit 格式轉換工具 (Web版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root { --primary-color: #3b82f6; }
+        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
+        .container-card { background-color: #ffffff; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); }
+        .btn-primary { background-color: var(--primary-color); transition: 0.2s; }
+        .btn-primary:hover { background-color: #2563eb; }
+        .btn-primary:disabled { background-color: #9ca3af; cursor: not-allowed; }
+        .input-style:focus { border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5); outline: none; }
+        /* Loading Spinner */
+        .spinner {
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-top: 3px solid #fff;
+            border-radius: 50%;
+            width: 20px; height: 20px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="p-4 sm:p-8 min-h-screen flex items-center justify-center">
+
+    <div id="app" class="w-full max-w-4xl container-card rounded-xl p-6 md:p-10">
+        <div class="mb-6">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">Gimkit Q&A AI 轉換工具</h1>
+            <p class="text-gray-600">貼上講義文字，由 AI 自動生成題目，並匯出為 Gimkit 格式。</p>
+        </div>
+
+        <div class="bg-yellow-50 p-4 rounded-xl border border-yellow-200 mb-6">
+            <label class="block text-sm font-bold text-yellow-800 mb-2 flex justify-between">
+                <span>?? 設定 Gemini API Key (必填)</span>
+                <span id="key-status" class="text-xs font-normal text-gray-500"></span>
+            </label>
+            <div class="flex gap-2">
+                <input type="password" id="api-key-input" placeholder="請在此貼上 Google Gemini API Key" 
+                    class="flex-1 input-style p-2 border border-gray-300 rounded-lg text-sm bg-white">
+                <button onclick="saveApiKey()" class="px-4 py-2 bg-yellow-600 text-white rounded-lg text-sm hover:bg-yellow-700 whitespace-nowrap">儲存 Key</button>
+            </div>
+            <p class="text-xs text-yellow-700 mt-2">
+                * Key 會儲存在瀏覽器中，不會上傳伺服器。若無 Key，請至 <a href="https://aistudio.google.com/app/apikey" target="_blank" class="underline font-bold">Google AI Studio</a> 免費申請。
+            </p>
+        </div>
+
+        <div class="bg-blue-50 p-6 rounded-xl border border-blue-200 mb-8">
+            <h2 class="text-xl font-semibold text-blue-800 mb-3">步驟一：輸入內容</h2>
+            <textarea id="raw-text-input" rows="6" 
+                placeholder="請將講義文字（讓 AI 出題）或 Gimkit CSV 內容（編輯用）貼到這裡..." 
+                class="w-full input-style p-3 border border-gray-300 rounded-lg mb-4"></textarea>
+
+            <div class="flex flex-col sm:flex-row gap-3">
+                <button onclick="generateQaFromText()" id="ai-convert-btn" class="flex-1 py-3 btn-primary text-white font-semibold rounded-lg shadow-md flex items-center justify-center space-x-2">
+                    <span id="btn-text">?? AI 自動出題</span>
+                    <div id="btn-loading" class="spinner hidden"></div>
+                </button>
+                <button onclick="importCsvContent()" class="py-3 px-6 bg-purple-500 text-white font-semibold rounded-lg shadow-md hover:bg-purple-600 flex items-center justify-center space-x-2">
+                    <span>?? 匯入 CSV</span>
+                </button>
+            </div>
+            <p id="ai-error-message" class="text-sm text-red-600 mt-2 hidden font-bold"></p>
+        </div>
+
+        <hr class="my-8 border-gray-200">
+
+        <div class="flex justify-between items-center mb-4">
+            <h2 class="text-2xl font-bold text-gray-800">步驟二：題目編輯 (<span id="qa-count">0</span>)</h2>
+            <button onclick="addQaRow()" class="py-2 px-4 bg-gray-200 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-300 flex items-center">
+                <span>+ 新增一題</span>
+            </button>
+        </div>
+        
+        <div id="qa-list" class="space-y-6 mb-8"></div>
+
+        <hr class="my-8 border-gray-200">
+
+        <h2 class="text-2xl font-bold text-gray-800 mb-4">步驟三：匯出檔案</h2>
+        <button onclick="downloadCsvFile()" class="w-full py-4 bg-green-500 text-white font-bold text-lg rounded-lg shadow-md hover:bg-green-600 flex items-center justify-center space-x-2">
+            <span>?? 下載 Gimkit CSV 檔案</span>
+        </button>
+        
+        <textarea id="output-csv" class="hidden"></textarea>
+    </div>
+
+    <script>
+        // --- 設定與變數 ---
+        const HEADER = "Question,Correct Answer,Incorrect Answer 1,Incorrect Answer 2,Incorrect Answer 3";
+        let qaData = [];
+        let userApiKey = localStorage.getItem('gemini_api_key') || "";
+
+        // DOM 元素
+        const els = {
+            qaList: document.getElementById('qa-list'),
+            outputCsv: document.getElementById('output-csv'),
+            qaCount: document.getElementById('qa-count'),
+            aiBtn: document.getElementById('ai-convert-btn'),
+            btnText: document.getElementById('btn-text'),
+            btnLoading: document.getElementById('btn-loading'),
+            errMsg: document.getElementById('ai-error-message'),
+            rawInput: document.getElementById('raw-text-input'),
+            apiKeyInput: document.getElementById('api-key-input'),
+            keyStatus: document.getElementById('key-status')
+        };
+
+        // 初始化
+        document.addEventListener('DOMContentLoaded', () => {
+            if (userApiKey) {
+                els.apiKeyInput.value = userApiKey;
+                els.keyStatus.textContent = "? 已載入儲存的 Key";
+            }
+            addQaRow(); // 預設加一列
+        });
+
+        // --- API Key 管理 ---
+        function saveApiKey() {
+            const key = els.apiKeyInput.value.trim();
+            if (key) {
+                localStorage.setItem('gemini_api_key', key);
+                userApiKey = key;
+                alert('API Key 已儲存！下次開啟網頁無需再輸入。');
+                els.keyStatus.textContent = "? Key 已儲存";
+            } else {
+                alert('請輸入 API Key');
+            }
+        }
+
+        // --- 資料操作 ---
+        function createNewQaItem() {
+            const newItem = { id: Date.now(), q: '', a_correct: '', a_incorrect_1: '', a_incorrect_2: '', a_incorrect_3: '' };
+            qaData.push(newItem);
+            return newItem;
+        }
+
+        function handleInputChange(id, field, value) {
+            const item = qaData.find(i => i.id === id);
+            if (item) {
+                // 移除逗號跟換行以免破壞 CSV
+                item[field] = value.replace(/,/g, '，').replace(/(\r\n|\n|\r)/gm, ' ').trim();
+                generateCsvString();
+            }
+        }
+
+        function removeQaRow(id) {
+            qaData = qaData.filter(item => item.id !== id);
+            renderQaList();
+        }
+
+        function addQaRow() {
+            createNewQaItem();
+            renderQaList();
+        }
+
+        // --- 渲染 UI ---
+        function renderQaList() {
+            els.qaList.innerHTML = qaData.map(item => `
+                <div class="bg-gray-50 p-4 border border-gray-200 rounded-lg relative transition hover:shadow-md">
+                    <button onclick="removeQaRow(${item.id})" class="absolute top-2 right-2 text-gray-400 hover:text-red-500">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
